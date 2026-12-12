@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "beamcars",
+  "version": "1.0.0",
+  "name": "BeamCars",
+  "description": "BeamNG風ノード&ビームのソフトボディ物理を持つ車を追加 (セダン / トラック / GT)",
+  "authors": ["BeamCars"],
+  "license": "CC0-1.0",
+  "icon": "assets/beamcars/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.beamcars.BeamCarsMod"],
+    "client": ["dev.beamcars.client.BeamCarsClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "engine": {
+    "sounds": [
+      "beamcars:engine"
+    ]
+  },
+  "skid": {
+    "sounds": [
+      "beamcars:skid"
+    ]
+  },
+  "crash_small": {
+    "sounds": [
+      "beamcars:crash_small"
+    ]
+  },
+  "crash_big": {
+    "sounds": [
+      "beamcars:crash_big"
+    ]
+  }
+}

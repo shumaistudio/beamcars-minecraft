@@ -38,6 +38,7 @@ public class BeamCarsMod implements ModInitializer {
             entries.accept(ModItems.SEDAN);
             entries.accept(ModItems.TRUCK);
             entries.accept(ModItems.GT);
+            entries.accept(ModItems.AE86);
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> BeamCarsCommand.register(dispatcher));

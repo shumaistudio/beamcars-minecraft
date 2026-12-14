@@ -72,6 +72,12 @@ public class VehicleEntity extends Entity {
     public int rpm, gearC, speedKmh, damagePct;
     public byte flagsC, slipC;
     public boolean hasSnapshot;
+    private double lastYawDeg = Double.NaN, pendingDyaw;
+    public int partsC;
+    private static final class Snap { long tick; double[] x, y, z; float[] spin = new float[4]; float steer; }
+    private final java.util.ArrayList<Snap> snaps = new java.util.ArrayList<>();
+    private double lagEma = Double.NaN;
+    private static final double RENDER_DELAY = 1.6;
     private boolean clientStarted;
 
     public VehicleEntity(EntityType<? extends VehicleEntity> type, Level level) {
@@ -80,6 +86,17 @@ public class VehicleEntity extends Entity {
     }
 
     // =========================================================== 設定
+    /** 他の車に近すぎる場所には設置できない (重なって爆発するのを防ぐ) */
+    public static boolean tooCloseToOtherVehicle(Level level, double x, double y, double z) {
+        double c = Config.spawnClearance;
+        AABB probe = new AABB(x - 12, y - 6, z - 12, x + 12, y + 6, z + 12);
+        for (VehicleEntity e : level.getEntitiesOfClass(VehicleEntity.class, probe)) {
+            if (e.isRemoved()) continue;
+            if (e.getBoundingBox().inflate(c, c * 0.8, c).contains(x, y + 0.5, z)) return true;
+        }
+        return false;
+    }
+
     public void setup(int vtype, double x, double groundY, double z, float yawDeg) {
         this.entityData.set(DATA_TYPE, vtype);
         this.spawnYawRad = Math.toRadians(yawDeg);
@@ -136,17 +153,30 @@ public class VehicleEntity extends Entity {
         }
     }
 
-    private void serverTick() {
-        ServerLevel sl = (ServerLevel) level();
+    private boolean lastStepped;
+
+    /** VehicleManager から呼ばれる: 入力を確定して1tickの開始処理を行う */
+    boolean beginForManager() {
         ensurePhysics();
         physics.substeps = Config.substeps;
         inputAge++;
         Entity first = getFirstPassenger();
         Player driver = first instanceof Player p ? p : null;
         if (driver == null || inputAge > 6) inputs.set(0, 0, 0, false, driver != null);
-        if (crashCooldown > 0) crashCooldown--;
+        lastStepped = physics.beginTick(inputs, collision);
+        return lastStepped;
+    }
 
-        boolean stepped = physics.step(inputs, collision);
+    private void serverTick() {
+        ServerLevel sl = (ServerLevel) level();
+        ensurePhysics();
+        VehicleManager.register(sl, this);
+        VehicleManager.tick(sl);                 // 全車両を同時に1tick進める (車両同士の衝突込み)
+        boolean stepped = lastStepped;
+        lastStepped = false;
+        Entity first = getFirstPassenger();
+        Player driver = first instanceof Player p ? p : null;
+        if (crashCooldown > 0) crashCooldown--;
         if (physics.invalid) {
             physics.resetTo(physics.cgX, Math.max(physics.cgY - 0.6, sl.dimensionType().minY()), physics.cgZ, physics.yawRad());
         }
@@ -262,7 +292,7 @@ public class VehicleEntity extends Entity {
         if (p.handbrakeOn) flags |= StatePayload.F_HANDBRAKE;
         double maxSlip = 0;
         for (int w = 0; w < 4; w++) if (p.wheelContact[w]) maxSlip = Math.max(maxSlip, p.wheelSlip[w]);
-        return new StatePayload(getId(), vtype(), p.cgX, p.cgY, p.cgZ, nodes, spin, (float) p.steer, (short) Math.round(p.rpm),
+        return new StatePayload(getId(), level().getGameTime(), p.partMask, vtype(), p.cgX, p.cgY, p.cgZ, nodes, spin, (float) p.steer, (short) Math.round(p.rpm),
             (byte) p.gear, (byte) Mth.clamp((int) Math.round(maxSlip * 40), 0, 127), (byte) flags, (short) Math.round(p.speedKmh() * 10),
             (byte) Math.round(p.damageRatio() * 100));
     }
@@ -280,29 +310,52 @@ public class VehicleEntity extends Entity {
     // =========================================================== クライアント
     public void acceptState(StatePayload p) {
         int n = p.nodes().length / 3;
+        Snap sn = new Snap();
+        sn.tick = p.tick(); sn.x = new double[n]; sn.y = new double[n]; sn.z = new double[n];
+        for (int i = 0; i < n; i++) {
+            sn.x[i] = p.ax() + p.nodes()[3 * i] / StatePayload.SCALE;
+            sn.y[i] = p.ay() + p.nodes()[3 * i + 1] / StatePayload.SCALE;
+            sn.z[i] = p.az() + p.nodes()[3 * i + 2] / StatePayload.SCALE;
+        }
+        System.arraycopy(p.spin(), 0, sn.spin, 0, 4);
+        sn.steer = p.steer();
+        // 同じtickなら置換、そうでなければ末尾へ (到着順の乱れに強くする)
+        int pos = snaps.size();
+        for (int i = 0; i < snaps.size(); i++) {
+            if (snaps.get(i).tick == sn.tick) { snaps.set(i, sn); pos = -1; break; }
+            if (snaps.get(i).tick > sn.tick) { snaps.add(i, sn); pos = -1; break; }
+        }
+        if (pos >= 0) snaps.add(sn);
+        while (snaps.size() > 8) snaps.remove(0);
+        double sample = level().getGameTime() - sn.tick;
+        lagEma = Double.isNaN(lagEma) ? sample : lagEma + 0.08 * (sample - lagEma);
+        rpm = p.rpm(); gearC = p.gear(); flagsC = p.flags(); slipC = p.slip(); speedKmh = p.speed() / 10; damagePct = p.damage(); partsC = p.parts();
+    }
+
+    /** 受信スナップショットを時刻で補間 (サーバとクライアントのtick位相ずれ/遅延ゆらぎを吸収)。 */
+    private boolean sampleInto(double time, boolean toCur) {
+        if (snaps.isEmpty()) return false;
+        Snap a = snaps.get(0), b = snaps.get(snaps.size() - 1);
+        for (int i = 0; i < snaps.size(); i++) {
+            if (snaps.get(i).tick <= time) a = snaps.get(i);
+            if (snaps.get(i).tick >= time) { b = snaps.get(i); break; }
+            b = snaps.get(i);
+        }
+        double t = b.tick == a.tick ? 0 : Math.max(0, Math.min(1, (time - a.tick) / (double) (b.tick - a.tick)));
+        int n = a.x.length;
+        if (b.x.length != n) { b = a; t = 0; }
         if (curX == null || curX.length != n) {
-            prevX = new double[n]; prevY = new double[n]; prevZ = new double[n];
-            curX = new double[n]; curY = new double[n]; curZ = new double[n];
+            prevX = new double[n]; prevY = new double[n]; prevZ = new double[n]; curX = new double[n]; curY = new double[n]; curZ = new double[n];
             hasSnapshot = false;
         }
-        double[] tx = prevX, ty = prevY, tz = prevZ;
-        prevX = curX; prevY = curY; prevZ = curZ;
-        curX = tx; curY = ty; curZ = tz;
+        double[] ox = toCur ? curX : prevX, oy = toCur ? curY : prevY, oz = toCur ? curZ : prevZ;
         for (int i = 0; i < n; i++) {
-            curX[i] = p.ax() + p.nodes()[3 * i] / StatePayload.SCALE;
-            curY[i] = p.ay() + p.nodes()[3 * i + 1] / StatePayload.SCALE;
-            curZ[i] = p.az() + p.nodes()[3 * i + 2] / StatePayload.SCALE;
+            ox[i] = a.x[i] + (b.x[i] - a.x[i]) * t; oy[i] = a.y[i] + (b.y[i] - a.y[i]) * t; oz[i] = a.z[i] + (b.z[i] - a.z[i]) * t;
         }
-        float[] ts = prevSpin; prevSpin = curSpin; curSpin = ts;
-        System.arraycopy(p.spin(), 0, curSpin, 0, 4);
-        prevSteer = curSteer; curSteer = p.steer();
-        if (!hasSnapshot) {
-            System.arraycopy(curX, 0, prevX, 0, n); System.arraycopy(curY, 0, prevY, 0, n); System.arraycopy(curZ, 0, prevZ, 0, n);
-            System.arraycopy(curSpin, 0, prevSpin, 0, 4); prevSteer = curSteer;
-            hasSnapshot = true;
-        }
-        rpm = p.rpm(); gearC = p.gear(); flagsC = p.flags(); slipC = p.slip(); speedKmh = p.speed() / 10; damagePct = p.damage();
-        applyClientPose();
+        float[] sp = toCur ? curSpin : prevSpin;
+        for (int i = 0; i < 4; i++) sp[i] = (float) (a.spin[i] + (b.spin[i] - a.spin[i]) * t);
+        if (toCur) curSteer = (float) (a.steer + (b.steer - a.steer) * t); else prevSteer = (float) (a.steer + (b.steer - a.steer) * t);
+        return true;
     }
 
     private void applyClientPose() {
@@ -321,11 +374,31 @@ public class VehicleEntity extends Entity {
         }
         this.setPos(sx / mt, sy / mt, sz / mt);
         this.setBoundingBox(new AABB(minX - 0.1, minY - 0.1, minZ - 0.1, maxX + 0.1, maxY + 0.1, maxZ + 0.1));
-        this.setYRot((float) Math.toDegrees(frame.yawRad()));
+        double yawDeg = Math.toDegrees(frame.yawRad());
+        if (!Double.isNaN(lastYawDeg)) {
+            double dy = yawDeg - lastYawDeg;
+            while (dy > 180) dy -= 360; while (dy < -180) dy += 360;
+            pendingDyaw += dy;
+        }
+        lastYawDeg = yawDeg;
+        this.setYRot((float) yawDeg);
     }
 
     private void clientTick() {
-        if (hasSnapshot) applyClientPose();
+        boolean localRider = false;
+        for (Entity pe : getPassengers()) if (pe instanceof Player pl && pl.isLocalPlayer()) localRider = true;
+        if (!localRider) pendingDyaw = 0;
+        if (!snaps.isEmpty() && !Double.isNaN(lagEma)) {
+            double time = level().getGameTime() - lagEma - RENDER_DELAY;
+            if (!hasSnapshot) {
+                sampleInto(time - 1, false); sampleInto(time, true); hasSnapshot = true;
+            } else if (curX != null) {
+                double[] tx = prevX, ty = prevY, tz = prevZ; prevX = curX; prevY = curY; prevZ = curZ; curX = tx; curY = ty; curZ = tz;
+                float[] ts = prevSpin; prevSpin = curSpin; curSpin = ts; prevSteer = curSteer;
+                sampleInto(time, true);
+            }
+            applyClientPose();
+        }
         if (!clientStarted) { clientStarted = true; CLIENT_ON_FIRST_TICK.accept(this); }
     }
 
@@ -373,6 +446,11 @@ public class VehicleEntity extends Entity {
         int idx = Math.max(0, getPassengers().indexOf(passenger));
         frame.seat(def(), idx, tmp);
         move.accept(passenger, tmp[0], tmp[1] - 0.70, tmp[2]);
+        // 視点を車の旋回に追従させる (旧位置/向きの保存後に適用されるので補間も滑らか)
+        if (level().isClientSide() && Config.cameraFollow && pendingDyaw != 0 && passenger instanceof Player pl && pl.isLocalPlayer()) {
+            pl.setYRot((float) (pl.getYRot() + pendingDyaw));
+            pendingDyaw = 0;
+        }
     }
 
     @Override

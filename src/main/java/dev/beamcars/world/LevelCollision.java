@@ -44,11 +44,12 @@ public final class LevelCollision implements CollisionWorld {
                     VoxelShape sh = s.getCollisionShape(level, mp);
                     if (sh.isEmpty()) continue;
                     final float grip = gripOf(s);
+                    final boolean free = level.getBlockState(mp.set(x, y + 1, z)).getCollisionShape(level, mp).isEmpty();
                     final double bx = x, by = y, bz = z;
                     if (sh == Shapes.block()) {
-                        out.add(bx, by, bz, bx + 1, by + 1, bz + 1, grip);
+                        out.add(bx, by, bz, bx + 1, by + 1, bz + 1, grip, free);
                     } else {
-                        sh.forAllBoxes((a, b, c, d, e, g) -> out.add(bx + a, by + b, bz + c, bx + d, by + e, bz + g, grip));
+                        sh.forAllBoxes((a, b, c, d, e, g) -> out.add(bx + a, by + b, bz + c, bx + d, by + e, bz + g, grip, free));
                     }
                 }
             }

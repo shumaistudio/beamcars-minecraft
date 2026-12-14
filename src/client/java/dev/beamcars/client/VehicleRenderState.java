@@ -13,4 +13,5 @@ public class VehicleRenderState extends EntityRenderState {
     public float damage;     // 0..1
     public final VehicleFrame frame = new VehicleFrame();
     public int light;
+    public int partMask;
 }

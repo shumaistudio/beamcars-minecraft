@@ -2,5 +2,7 @@
   "item.beamcars.sedan": "セダン",
   "item.beamcars.truck": "トラック",
   "item.beamcars.gt": "GTスポーツカー",
-  "entity.beamcars.vehicle": "車両"
+  "entity.beamcars.vehicle": "車両",
+  "message.beamcars.too_close": "他の車に近すぎて設置できません",
+  "item.beamcars.ae86": "AE86 トレノ"
 }

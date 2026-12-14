@@ -37,6 +37,10 @@ public final class BeamCarsCommand {
         ServerLevel level = src.getLevel();
         Vec3 look = p.getLookAngle();
         double x = p.getX() + look.x * 5, z = p.getZ() + look.z * 5;
+        if (VehicleEntity.tooCloseToOtherVehicle(level, x, p.getY(), z)) {
+            src.sendFailure(Component.translatable("message.beamcars.too_close"));
+            return 0;
+        }
         VehicleEntity e = new VehicleEntity(ModEntities.VEHICLE, level);
         e.setup(type, x, p.getY() + 0.1, z, p.getYRot());
         level.addFreshEntity(e);

@@ -43,6 +43,7 @@ public class VehicleRenderer extends EntityRenderer<VehicleEntity, VehicleRender
         s.braking = (e.flagsC & StatePayload.F_BRAKE) != 0;
         s.reverse = (e.flagsC & StatePayload.F_REVERSE) != 0;
         s.damage = e.damagePct / 100f;
+        s.partMask = e.partsC;
         s.frame.compute(e.def(), B, s.rx, s.ry, s.rz);
         s.valid = true;
     }

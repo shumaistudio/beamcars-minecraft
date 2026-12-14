@@ -19,7 +19,7 @@ public class PhysicsHarness {
             if (!which.equals("all") && !which.equals(d.id)) continue;
             System.out.println("==================== " + d.id);
             VehiclePhysics p = mk(d);
-            System.out.printf("nodes=%d beams=%d maxOmega=%.0f dt*omega=%.2f cgx=%.2f wheelLoad=%.0f/%.0f N%n", p.n, p.m, p.B.maxOmega, p.B.maxOmega * 0.05 / p.substeps, p.B.cgx, p.B.wheelLoad[0], p.B.wheelLoad[2]);
+            System.out.printf("nodes=%d beams=%d maxOmega=%.0f hullOmega*dt=%.2f dt*omega=%.2f cgx=%.2f wheelLoad=%.0f/%.0f N%n", p.n, p.m, p.B.maxOmega, p.B.maxOmegaHull * 0.05 / p.substeps, p.B.maxOmega * 0.05 / p.substeps, p.B.cgx, p.B.wheelLoad[0], p.B.wheelLoad[2]);
             World w = new World(); Inputs in = new Inputs();
             // 1) 静止
             in.set(0, 0, 0, false, false);
@@ -67,8 +67,8 @@ public class PhysicsHarness {
                 }
                 double frontX = p.px[p.B.ring[0][3]], cabX = p.px[p.B.ring[d.frameFront][3]];
                 double maxx = -1e9; for (int i = 0; i < p.n; i++) maxx = Math.max(maxx, p.px[i]);
-                System.out.printf("CRASH %.0f m/s (%.0f km/h): front crush %.2f m, cabin shortening %.2f m, peak accel %.1f g, max x %.2f (wall 60), rebound v=%.1f, dmg=%.2f broken=%d%n",
-                    vcrash, vcrash * 3.6, (frontX0 - cabX0) - (frontX - cabX), cabL0 - (p.px[p.B.center[d.frameFront]] - p.px[p.B.center[d.frameRear]]) , peak / 9.81, maxx, p.cgVX, p.damageRatio(), p.brokenCount());
+                System.out.printf("CRASH %.0f m/s (%.0f km/h): front crush %.2f m, cabin shortening %.2f m, peak accel %.1f g, max x %.2f (wall 60), rebound v=%.1f, dmg=%.2f broken=%d parts=%s wheelDet=%b%b%b%b%n",
+                    vcrash, vcrash * 3.6, (frontX0 - cabX0) - (frontX - cabX), cabL0 - (p.px[p.B.center[d.frameFront]] - p.px[p.B.center[d.frameRear]]) , peak / 9.81, maxx, p.cgVX, p.damageRatio(), p.brokenCount(), Integer.toBinaryString(p.partMask), p.wheelDet[0], p.wheelDet[1], p.wheelDet[2], p.wheelDet[3]);
                 w.wallX = Double.NaN;
             }
         }

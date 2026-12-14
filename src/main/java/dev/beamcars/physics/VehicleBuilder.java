@@ -12,10 +12,20 @@ public final class VehicleBuilder {
 
     public static final int RING = 8;
     public static final byte KIND_HULL = 0, KIND_HUB = 1, KIND_INNER = 2;
-    public static final byte BT_NORMAL = 0, BT_STRUT = 1, BT_RIGID = 2;
+    public static final byte BT_NORMAL = 0, BT_STRUT = 1, BT_RIGID = 2, BT_WELD = 3;
     public static final double G = 9.81;
 
+    /** 脱落パーツ (パネル格子ノード + 溶接ビーム) */
+    public static final class Part {
+        public int s0, s1, j0, j1, rows, cols, caps;
+        public int[] node;   // rows*cols
+        public int[] weld;   // node と同数: 親リングノードへの溶接ビーム
+    }
+
     public static final class Built {
+        public Part[] parts = new Part[0];
+        public double[] stopK;
+        public int[][] arm = new int[4][2];
         public VehicleDef def;
         public int n;
         public double[] lx, ly, lz, mass, radius, dragK, vol;
@@ -30,7 +40,7 @@ public final class VehicleBuilder {
         public int[] hub = new int[4];
         public int[] strut = new int[4];
         public int[] strutTop = new int[4];
-        public double maxOmega;
+        public double maxOmega, maxOmegaHull;
         public double cgx, cgy;
         public double[] wheelLoad = new double[4];
     }
@@ -58,7 +68,15 @@ public final class VehicleBuilder {
         B.center = new int[S];
 
         double pivotMass = 16.0;
-        double Mb = d.mass - 4 * d.wheelMass - 8 * pivotMass;
+        double[] partMass = new double[d.parts.length];
+        double panelMassTotal = 0;
+        for (int pi = 0; pi < d.parts.length; pi++) {
+            int[] pd = d.parts[pi];
+            double area = (double) (pd[1] - pd[0]) / d.lodFactor * (pd[3] - pd[2]);
+            partMass[pi] = Math.max(Math.max(8, 5.0 + 2.2 * area) * d.partMassScale, 3.5 * (pd[1] - pd[0] + 1) * (pd[3] - pd[2] + 1));
+            panelMassTotal += partMass[pi];
+        }
+        double Mb = d.mass - 4 * d.wheelMass - 8 * pivotMass - panelMassTotal;
         double sw = 0; for (double w : d.massW) sw += w;
         double dragPer = 0.5 * 1.2 * d.cdA / (S * RING);
 
@@ -70,6 +88,27 @@ public final class VehicleBuilder {
             }
             double cy = 0.5 * (d.floorY[i] + d.roofY[i]);
             B.center[i] = addNode(t, d.x[i], cy, 0, mi * 0.28, 0.0, 0, mi * 0.28 / d.hullDensity, KIND_INNER);
+        }
+
+        // ---- 脱落パーツのパネルノード ----
+        B.parts = new Part[d.parts.length];
+        for (int pi = 0; pi < d.parts.length; pi++) {
+            int[] pd = d.parts[pi];
+            Part pt = new Part();
+            pt.s0 = pd[0]; pt.s1 = pd[1]; pt.j0 = pd[2]; pt.j1 = pd[3]; pt.caps = pd[4];
+            pt.rows = pt.s1 - pt.s0 + 1; pt.cols = pt.j1 - pt.j0 + 1;
+            pt.node = new int[pt.rows * pt.cols]; pt.weld = new int[pt.rows * pt.cols];
+            double pm = partMass[pi] / (pt.rows * pt.cols);
+            for (int r = 0; r < pt.rows; r++) {
+                for (int c = 0; c < pt.cols; c++) {
+                    int rn = B.ring[pt.s0 + r][pt.j0 + c], cn = B.center[pt.s0 + r];
+                    double[] a = t.nodes.get(rn), cc = t.nodes.get(cn);
+                    double ox = 0, oy = a[1] - cc[1], oz = a[2] - cc[2];
+                    double ol = Math.sqrt(oy * oy + oz * oz); if (ol < 1e-6) ol = 1;
+                    pt.node[r * pt.cols + c] = addNode(t, a[0], a[1] + oy / ol * 0.04, a[2] + oz / ol * 0.04, pm, 0.05, 0, 0, KIND_HULL);
+                }
+            }
+            B.parts[pi] = pt;
         }
 
         // ---- ホイールハブ / サブフレームピボット ----
@@ -93,9 +132,10 @@ public final class VehicleBuilder {
         for (int i = 0; i < S; i++) {
             boolean cab = d.cabin[i];
             boolean crF = i <= d.crumpleFrontLast, crR = i >= d.crumpleRearFirst;
-            double ks = (cab ? 1.9 : (crF || crR ? 0.6 : 1.0)) * sk;
-            double y = cab ? d.cageYield : (crF || crR ? d.crumpleYield : d.panelYield);
-            double br = cab ? 0.6 : 0.35;
+            boolean mount = i == d.frontAxleStation || i == d.rearAxleStation;
+            double ks = (cab ? 1.9 : (mount ? 1.15 : (crF || crR ? 0.6 : 1.0))) * sk * d.lodRing;
+            double y = cab ? d.cageYield : (mount ? d.panelYield * 1.5 : (crF || crR ? d.crumpleYield : d.panelYield));
+            double br = cab || mount ? 0.6 : 0.35;
             for (int j = 0; j < RING; j++) {
                 int a = B.ring[i][j];
                 addBeam(t, a, B.ring[i][(j + 1) % RING], 6.0e5 * ks, BT_NORMAL, y, br, true);
@@ -108,9 +148,10 @@ public final class VehicleBuilder {
         for (int i = 0; i < S - 1; i++) {
             boolean cab = d.cabin[i] && d.cabin[i + 1];
             boolean crF = i + 1 <= d.crumpleFrontLast, crR = i >= d.crumpleRearFirst - 1;
-            double ks = (cab ? 1.9 : (crF || crR ? 0.6 : 1.0)) * sk;
-            double y = cab ? d.cageYield : (crF || crR ? d.crumpleYield : d.panelYield);
-            double br = cab ? 0.6 : 0.35;
+            boolean mount = i == d.frontAxleStation || i + 1 == d.frontAxleStation || i == d.rearAxleStation || i + 1 == d.rearAxleStation;
+            double ks = (cab ? 1.9 : (mount ? 1.1 : (crF || crR ? 0.6 : 1.0))) * sk * d.lodLong;
+            double y = cab ? d.cageYield : (mount ? d.panelYield * 1.5 : (crF || crR ? d.crumpleYield : d.panelYield));
+            double br = cab || mount ? 0.6 : 0.35;
             double[] kl = { 1.4e6, 1.2e6, 8.0e5, 5.0e5, 5.0e5, 8.0e5, 1.2e6, 1.4e6 };
             for (int j = 0; j < RING; j++) {
                 int a = B.ring[i][j], b = B.ring[i + 1][j];
@@ -121,6 +162,25 @@ public final class VehicleBuilder {
                 addBeam(t, a, B.center[i + 1], 1.5e5 * ks, BT_NORMAL, y, br, false);
             }
             addBeam(t, B.center[i], B.center[i + 1], 3.0e5 * ks, BT_NORMAL, y, br, false);
+        }
+
+        // ---- パネル内部ビーム + 溶接 ----
+        double weldBase = 7000.0 * Math.pow(d.mass / 1450.0, 0.35) * d.weldScale / d.lodFactor;
+        for (Part pt : B.parts) {
+            for (int r = 0; r < pt.rows; r++) {
+                for (int c = 0; c < pt.cols; c++) {
+                    int a = pt.node[r * pt.cols + c];
+                    if (c + 1 < pt.cols) addDamped(t, a, pt.node[r * pt.cols + c + 1], 1.5e5 * sk, BT_NORMAL, 0.04, 0.6);
+                    if (r + 1 < pt.rows) addDamped(t, a, pt.node[(r + 1) * pt.cols + c], 1.5e5 * sk, BT_NORMAL, 0.04, 0.6);
+                    if (c + 1 < pt.cols && r + 1 < pt.rows) {
+                        addDamped(t, a, pt.node[(r + 1) * pt.cols + c + 1], 1.0e5 * sk, BT_NORMAL, 0.04, 0.6);
+                        addDamped(t, pt.node[r * pt.cols + c + 1], pt.node[(r + 1) * pt.cols + c], 1.0e5 * sk, BT_NORMAL, 0.04, 0.6);
+                    }
+                    // 溶接 (後端/上縁はヒンジとして強め)
+                    double f = weldBase * (r == pt.rows - 1 && pt.caps == 0 ? 2.5 : 1.0) * (pt.caps != 0 ? 1.0 : 1.0);
+                    pt.weld[r * pt.cols + c] = addDamped(t, a, B.ring[pt.s0 + r][pt.j0 + c], 3.0e5, BT_WELD, 0, f);
+                }
+            }
         }
 
         // ---- サスペンション ----
@@ -144,9 +204,10 @@ public final class VehicleBuilder {
             for (int side = 0; side < 2; side++) {
                 int w = ax * 2 + side;
                 int h = B.hub[w];
-                // Aアーム (下)
-                addBeam(t, h, pivots[ax][0], 2.0e6, BT_RIGID, 0, 0, false);
-                addBeam(t, h, pivots[ax][1], 2.0e6, BT_RIGID, 0, 0, false);
+                // Aアーム (下): 過大荷重で破断 → ホイール脱落
+                double armBreak = Math.max(120e3, 20 * load) * d.suspStrength;
+                B.arm[w][0] = addBeam(t, h, pivots[ax][0], 2.0e6, BT_RIGID, 0, armBreak, false);
+                B.arm[w][1] = addBeam(t, h, pivots[ax][1], 2.0e6, BT_RIGID, 0, armBreak, false);
                 // ストラット
                 int jr = side == 0 ? d.strutRing : RING - 1 - d.strutRing;
                 int top = B.ring[st][jr];
@@ -155,7 +216,10 @@ public final class VehicleBuilder {
                 double len0 = Math.sqrt(sq(tp[0] - hp[0]) + sq(tp[1] - hp[1]) + sq(tp[2] - hp[2]));
                 double uy = (tp[1] - hp[1]) / len0;
                 double fs = load / Math.max(0.3, uy);
-                int bi = addBeam(t, h, top, kS, BT_STRUT, 0, 0, false);
+                int bi = addBeam(t, h, top, kS, BT_STRUT, 0, Math.max(140e3, 26 * load) * d.suspStrength, false);
+                // ストラット上端をサブフレームへ直結 (荷重経路の補強)
+                addBeam(t, top, pivots[ax][0], 1.0e6 * Math.sqrt(d.suspStrength), BT_RIGID, 0, 0, false);
+                addBeam(t, top, pivots[ax][1], 1.0e6 * Math.sqrt(d.suspStrength), BT_RIGID, 0, 0, false);
                 double[] sb = t.beams.get(bi);
                 sb[7] = len0 - d.travelUp;
                 sb[8] = len0 + d.travelDown;
@@ -163,6 +227,7 @@ public final class VehicleBuilder {
                 // c, rest はfinalizeで上書きするため一時保存
                 sb[9] = len0 + fs / kS; // rest
                 sb[10] = cS;
+                sb[11] = Math.max(6.0e5, load * 300) * Math.sqrt(d.suspStrength);
             }
             // ピボットをハルに固定
             for (int p = 0; p < 2; p++) {
@@ -193,27 +258,45 @@ public final class VehicleBuilder {
         }
         B.a = new int[m]; B.b = new int[m]; B.k = new double[m]; B.c = new double[m]; B.rest = new double[m]; B.rest0 = new double[m];
         B.yield = new double[m]; B.brk = new double[m]; B.stopLo = new double[m]; B.stopHi = new double[m];
-        B.type = new byte[m]; B.surf = new boolean[m];
+        B.type = new byte[m]; B.surf = new boolean[m]; B.stopK = new double[m];
         double[] ksum = new double[n];
         for (int i = 0; i < m; i++) {
             double[] bm = t.beams.get(i);
             int a = (int) bm[0], b = (int) bm[1];
             B.a[i] = a; B.b[i] = b; B.k[i] = bm[2]; B.type[i] = (byte) bm[3]; B.yield[i] = bm[4]; B.brk[i] = bm[5];
-            B.surf[i] = bm[6] > 0;
+            B.surf[i] = bm[6] == 1;
             double L = Math.sqrt(sq(B.lx[a] - B.lx[b]) + sq(B.ly[a] - B.ly[b]) + sq(B.lz[a] - B.lz[b]));
             B.rest0[i] = L; B.rest[i] = L;
             double mred = B.mass[a] * B.mass[b] / (B.mass[a] + B.mass[b]);
-            B.c[i] = 2 * 0.08 * Math.sqrt(B.k[i] * mred);
+            B.c[i] = 2 * (bm[6] == 2 ? 0.30 : 0.08) * Math.sqrt(B.k[i] * mred);
             if (B.type[i] == BT_STRUT) {
                 B.stopLo[i] = bm[7]; B.stopHi[i] = bm[8]; B.rest[i] = bm[9]; B.c[i] = bm[10];
+                B.stopK[i] = bm[11];
             } else if (B.type[i] == BT_RIGID) {
-                B.c[i] = 2 * 0.15 * Math.sqrt(B.k[i] * mred);
+                B.c[i] = 2 * 0.06 * Math.sqrt(B.k[i] * mred);
             }
             ksum[a] += B.k[i]; ksum[b] += B.k[i];
         }
-        double mo = 0;
-        for (int i = 0; i < n; i++) mo = Math.max(mo, Math.sqrt(ksum[i] / B.mass[i]));
-        B.maxOmega = mo;
+        // 安定化: 剛性が集中して固有振動数が高すぎるノードに繋がる通常/溶接ビームを軟化 (質量は保存)
+        final double WMAX2 = 1100.0 * 1100.0;
+        for (int pass = 0; pass < 4; pass++) {
+            java.util.Arrays.fill(ksum, 0);
+            for (int i = 0; i < m; i++) { ksum[B.a[i]] += B.k[i]; ksum[B.b[i]] += B.k[i]; }
+            boolean changed = false;
+            for (int i = 0; i < m; i++) {
+                if (B.type[i] != BT_NORMAL && B.type[i] != BT_WELD) continue;
+                int a = B.a[i], bb = B.b[i];
+                double fa = WMAX2 * B.mass[a] / ksum[a], fb = WMAX2 * B.mass[bb] / ksum[bb];
+                double f = Math.min(1.0, Math.min(fa, fb));
+                if (f < 0.999) { B.k[i] *= f; B.c[i] *= Math.sqrt(f); changed = true; }
+            }
+            if (!changed) break;
+        }
+        java.util.Arrays.fill(ksum, 0);
+        for (int i = 0; i < m; i++) { ksum[B.a[i]] += B.k[i]; ksum[B.b[i]] += B.k[i]; }
+        double mo = 0, mh = 0;
+        for (int i = 0; i < n; i++) { double w = Math.sqrt(ksum[i] / B.mass[i]); mo = Math.max(mo, w); if (B.kind[i] == KIND_HULL) mh = Math.max(mh, w); }
+        B.maxOmega = mo; B.maxOmegaHull = mh;
         return B;
     }
 
@@ -233,7 +316,13 @@ public final class VehicleBuilder {
     }
 
     private static int addBeam(Tmp t, int a, int b, double k, byte type, double yield, double brk, boolean surf) {
-        t.beams.add(new double[] { a, b, k, type, yield, brk, surf ? 1 : 0, 0, 0, 0, 0 });
+        t.beams.add(new double[] { a, b, k, type, yield, brk, surf ? 1 : 0, 0, 0, 0, 0, 0 });
         return t.beams.size() - 1;
+    }
+
+    private static int addDamped(Tmp t, int a, int b, double k, byte type, double yield, double brk) {
+        int i = addBeam(t, a, b, k, type, yield, brk, false);
+        t.beams.get(i)[6] = 2;
+        return i;
     }
 }

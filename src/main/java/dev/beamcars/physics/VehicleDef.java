@@ -53,6 +53,22 @@ public final class VehicleDef {
     // ---- 乗員 ----
     public double[][] seats;                    // {x, y(クッション上面), z}
     public int paint = 0xC83030, paint2 = 0xE8E8E8;
+    public int paintLower = -1;        // 下半分(シル側面)の別塗装。-1で無し (パンダ配色用)
+    public boolean darkBumpers = false; // 前後バンパーを黒く塗る
+    public boolean retroLamps = false;  // 角目: ヘッドライトを上段コーナー、ウインカーを下段(橙)
+
+    // ---- 脱落パーツ: {始ステーション, 終ステーション, 始リング頂点, 終リング頂点, キャップ(1=前,2=後)} ----
+    public int[][] parts = new int[0][];
+    public int hoodPart = -1;                 // ボンネットのパーツ番号 (外れたらエンジンが見える)
+    public double[] engineX = { 1.3, 2.0 };   // エンジンブロック範囲(前後)
+    public double partMassScale = 1.0;
+    public double weldScale = 1.0;
+    public double suspStrength = 1.0;
+    // ---- 細分化(LOD)情報: refine()で自動設定 ----
+    public int lodFactor = 1;
+    public double lodRing = 1.0, lodLong = 1.0;         // 足回り(アーム/ストラット/タイヤ衝撃上限)の強度倍率            // パーツの外れにくさ
+    public double tcsKappa = 0.22;            // TCS介入スリップ率
+    public double stability = 0.0;            // 横滑り抑制(0..1)
 
     public int stations() { return x.length; }
 }

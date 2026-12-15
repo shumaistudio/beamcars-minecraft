@@ -24,6 +24,7 @@ public final class VehicleBuilder {
 
     public static final class Built {
         public Part[] parts = new Part[0];
+        public int[] partOfNode;
         public double[] stopK;
         public int[][] arm = new int[4][2];
         public VehicleDef def;
@@ -259,6 +260,9 @@ public final class VehicleBuilder {
         B.a = new int[m]; B.b = new int[m]; B.k = new double[m]; B.c = new double[m]; B.rest = new double[m]; B.rest0 = new double[m];
         B.yield = new double[m]; B.brk = new double[m]; B.stopLo = new double[m]; B.stopHi = new double[m];
         B.type = new byte[m]; B.surf = new boolean[m]; B.stopK = new double[m];
+        B.partOfNode = new int[n];
+        java.util.Arrays.fill(B.partOfNode, -1);
+        for (int pi = 0; pi < B.parts.length; pi++) for (int nd : B.parts[pi].node) B.partOfNode[nd] = pi;
         double[] ksum = new double[n];
         for (int i = 0; i < m; i++) {
             double[] bm = t.beams.get(i);

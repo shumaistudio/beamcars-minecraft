@@ -24,6 +24,8 @@ public class BeamCarsClient implements ClientModInitializer {
             if (e instanceof VehicleEntity v) v.acceptState(payload);
         });
 
+        ClientPlayNetworking.registerGlobalReceiver(dev.beamcars.net.OpenTunePayload.TYPE, (payload, context) -> context.client().setScreen(new TuneScreen(payload)));
+
         if (Config.sounds) VehicleEntity.CLIENT_ON_FIRST_TICK = VehicleSoundInstance::startFor;
 
         // 運転入力: W=アクセル S=ブレーキ/後退 A/D=ステア Space=サイドブレーキ

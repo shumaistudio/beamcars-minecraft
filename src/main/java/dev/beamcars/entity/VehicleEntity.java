@@ -54,7 +54,8 @@ public class VehicleEntity extends Entity {
     private LevelCollision collision;
     private final Inputs inputs = new Inputs();
     private int inputAge = 100;
-    private String pendingState = "";
+    private String pendingState = "", pendingTune = "";
+    private dev.beamcars.net.TuneData tune;
     private double spawnYawRad;
     private boolean spawnPending = true;
     private int syncTimer;
@@ -73,7 +74,8 @@ public class VehicleEntity extends Entity {
     public byte flagsC, slipC;
     public boolean hasSnapshot;
     private double lastYawDeg = Double.NaN, pendingDyaw;
-    public int partsC;
+    public int partsC, debrisC, engineC;
+    public boolean[] orphanC;
     private static final class Snap { long tick; double[] x, y, z; float[] spin = new float[4]; float steer; }
     private final java.util.ArrayList<Snap> snaps = new java.util.ArrayList<>();
     private double lagEma = Double.NaN;
@@ -104,6 +106,14 @@ public class VehicleEntity extends Entity {
         this.setYRot(yawDeg);
     }
 
+    public dev.beamcars.net.TuneData currentTune() { return tune != null ? tune : dev.beamcars.net.TuneData.defaults(def().engineId); }
+
+    public void applyTune(dev.beamcars.net.TuneData d) {
+        d.clamp();
+        this.tune = d.copy();
+        if (physics != null) physics.applyTune(tune.h, tune.s, tune.g, tune.engine);
+    }
+
     public int vtype() { return this.entityData.get(DATA_TYPE); }
     public VehicleDef def() { return VehicleDefs.byId(vtype()); }
     public VehicleFrame frame() { return frame; }
@@ -119,6 +129,7 @@ public class VehicleEntity extends Entity {
     protected void readAdditionalSaveData(ValueInput in) {
         this.entityData.set(DATA_TYPE, in.getIntOr("Type", 0));
         this.pendingState = in.getStringOr("State", "");
+        this.pendingTune = in.getStringOr("Tune", "");
         this.spawnYawRad = Math.toRadians(in.getFloatOr("SpawnYaw", 0f));
     }
 
@@ -127,6 +138,7 @@ public class VehicleEntity extends Entity {
         out.putInt("Type", vtype());
         out.putFloat("SpawnYaw", (float) Math.toDegrees(spawnYawRad));
         if (physics != null) out.putString("State", physics.serialize());
+        if (tune != null) out.putString("Tune", tune.serialize());
     }
 
     // =========================================================== 入力
@@ -151,6 +163,9 @@ public class VehicleEntity extends Entity {
             if (!physics.deserialize(pendingState)) physics.resetTo(getX(), getY(), getZ(), spawnYawRad);
             pendingState = "";
         }
+        tune = pendingTune.isEmpty() ? dev.beamcars.net.TuneData.defaults(def().engineId) : dev.beamcars.net.TuneData.parse(pendingTune, def().engineId);
+        pendingTune = "";
+        physics.applyTune(tune.h, tune.s, tune.g, tune.engine);
     }
 
     private boolean lastStepped;
@@ -198,6 +213,7 @@ public class VehicleEntity extends Entity {
         this.setPos(p.cgX, p.cgY, p.cgZ);
         double minX = 1e18, minY = 1e18, minZ = 1e18, maxX = -1e18, maxY = -1e18, maxZ = -1e18;
         for (int i = 0; i < p.n; i++) {
+            if (!p.nodeIsMain(i)) continue;   // 脱落パーツ/孤立ノードは当たり判定ボックスに含めない
             if (p.px[i] < minX) minX = p.px[i]; if (p.px[i] > maxX) maxX = p.px[i];
             if (p.py[i] < minY) minY = p.py[i]; if (p.py[i] > maxY) maxY = p.py[i];
             if (p.pz[i] < minZ) minZ = p.pz[i]; if (p.pz[i] > maxZ) maxZ = p.pz[i];
@@ -279,9 +295,16 @@ public class VehicleEntity extends Entity {
     private StatePayload buildState() {
         VehiclePhysics p = physics;
         short[] nodes = new short[p.n * 3];
+        java.util.ArrayList<Integer> far = new java.util.ArrayList<>();
         for (int i = 0; i < p.n; i++) {
-            nodes[3 * i] = q(p.px[i] - p.cgX); nodes[3 * i + 1] = q(p.py[i] - p.cgY); nodes[3 * i + 2] = q(p.pz[i] - p.cgZ);
+            double rx = p.px[i] - p.cgX, ry = p.py[i] - p.cgY, rz = p.pz[i] - p.cgZ;
+            nodes[3 * i] = q(rx); nodes[3 * i + 1] = q(ry); nodes[3 * i + 2] = q(rz);
+            if (Math.abs(rx) > 15 || Math.abs(ry) > 15 || Math.abs(rz) > 15) far.add(i);   // 遠くへ飛んだ脱落パーツはfloatで別送
         }
+        byte[] orphan = new byte[(p.n + 7) / 8];
+        for (int i = 0; i < p.n; i++) if (p.isOrphan(i)) orphan[i >> 3] |= (byte) (1 << (i & 7));
+        int[] farIdx = new int[Math.min(far.size(), 512)]; float[] farRel = new float[3 * farIdx.length];
+        for (int k = 0; k < farIdx.length; k++) { int i = far.get(k); farIdx[k] = i; farRel[3 * k] = (float) (p.px[i] - p.cgX); farRel[3 * k + 1] = (float) (p.py[i] - p.cgY); farRel[3 * k + 2] = (float) (p.pz[i] - p.cgZ); }
         float[] spin = new float[4];
         for (int i = 0; i < 4; i++) spin[i] = (float) p.wSpin[i];
         int flags = 0;
@@ -294,7 +317,7 @@ public class VehicleEntity extends Entity {
         for (int w = 0; w < 4; w++) if (p.wheelContact[w]) maxSlip = Math.max(maxSlip, p.wheelSlip[w]);
         return new StatePayload(getId(), level().getGameTime(), p.partMask, vtype(), p.cgX, p.cgY, p.cgZ, nodes, spin, (float) p.steer, (short) Math.round(p.rpm),
             (byte) p.gear, (byte) Mth.clamp((int) Math.round(maxSlip * 40), 0, 127), (byte) flags, (short) Math.round(p.speedKmh() * 10),
-            (byte) Math.round(p.damageRatio() * 100));
+            (byte) Math.round(p.damageRatio() * 100), p.debrisMask, farIdx, farRel, (byte) p.engineId, orphan);
     }
 
     private static short q(double v) {
@@ -317,8 +340,15 @@ public class VehicleEntity extends Entity {
             sn.y[i] = p.ay() + p.nodes()[3 * i + 1] / StatePayload.SCALE;
             sn.z[i] = p.az() + p.nodes()[3 * i + 2] / StatePayload.SCALE;
         }
+        for (int k = 0; k < p.farIdx().length; k++) {
+            int i = p.farIdx()[k];
+            if (i >= 0 && i < n) { sn.x[i] = p.ax() + p.farRel()[3 * k]; sn.y[i] = p.ay() + p.farRel()[3 * k + 1]; sn.z[i] = p.az() + p.farRel()[3 * k + 2]; }
+        }
         System.arraycopy(p.spin(), 0, sn.spin, 0, 4);
         sn.steer = p.steer();
+        orphanC = new boolean[n];
+        for (int i = 0; i < n; i++) orphanC[i] = (i >> 3) < p.orphan().length && (p.orphan()[i >> 3] & (1 << (i & 7))) != 0;
+        engineC = p.engine();
         // 同じtickなら置換、そうでなければ末尾へ (到着順の乱れに強くする)
         int pos = snaps.size();
         for (int i = 0; i < snaps.size(); i++) {
@@ -329,7 +359,7 @@ public class VehicleEntity extends Entity {
         while (snaps.size() > 8) snaps.remove(0);
         double sample = level().getGameTime() - sn.tick;
         lagEma = Double.isNaN(lagEma) ? sample : lagEma + 0.08 * (sample - lagEma);
-        rpm = p.rpm(); gearC = p.gear(); flagsC = p.flags(); slipC = p.slip(); speedKmh = p.speed() / 10; damagePct = p.damage(); partsC = p.parts();
+        rpm = p.rpm(); gearC = p.gear(); flagsC = p.flags(); slipC = p.slip(); speedKmh = p.speed() / 10; damagePct = p.damage(); partsC = p.parts(); debrisC = p.debris();
     }
 
     /** 受信スナップショットを時刻で補間 (サーバとクライアントのtick位相ずれ/遅延ゆらぎを吸収)。 */
@@ -367,6 +397,9 @@ public class VehicleEntity extends Entity {
         double sx = 0, sy = 0, sz = 0, mt = 0;
         double minX = 1e18, minY = 1e18, minZ = 1e18, maxX = -1e18, maxY = -1e18, maxZ = -1e18;
         for (int i = 0; i < B.n; i++) {
+            if (orphanC != null && i < orphanC.length && orphanC[i]) continue;   // 千切れた塊/脱落パーツは本体に含めない   // 脱落パーツはエンティティの位置/当たり判定に含めない
+            double rdx = curX[i] - curX[B.center[d.frameFront]], rdy = curY[i] - curY[B.center[d.frameFront]], rdz = curZ[i] - curZ[B.center[d.frameFront]];
+            if (rdx * rdx + rdy * rdy + rdz * rdz > 144.0) continue;   // 千切れて飛んだ孤立ノード
             sx += curX[i] * B.mass[i]; sy += curY[i] * B.mass[i]; sz += curZ[i] * B.mass[i]; mt += B.mass[i];
             minX = Math.min(minX, curX[i]); maxX = Math.max(maxX, curX[i]);
             minY = Math.min(minY, curY[i]); maxY = Math.max(maxY, curY[i]);
@@ -405,6 +438,14 @@ public class VehicleEntity extends Entity {
     // =========================================================== 搭乗
     @Override
     public InteractionResult interact(Player player, InteractionHand hand) {
+        ItemStack heldW = player.getItemInHand(hand);
+        if (heldW.is(ModItems.WRENCH)) {
+            if (!level().isClientSide() && player instanceof ServerPlayer sp) {
+                ensurePhysics();
+                ServerPlayNetworking.send(sp, new dev.beamcars.net.OpenTunePayload(getId(), def().engineId, def().id, currentTune()));
+            }
+            return InteractionResult.SUCCESS;
+        }
         if (player.isSecondaryUseActive()) {
             if (!level().isClientSide() && !isVehicle()) {
                 if (!player.getAbilities().instabuild) {
@@ -419,6 +460,7 @@ public class VehicleEntity extends Entity {
         if (held.is(Items.IRON_INGOT)) {
             if (!level().isClientSide() && physics != null) {
                 physics.resetTo(physics.cgX, physics.cgY - physics.B.cgy + 0.1, physics.cgZ, physics.yawRad());
+                physics.applyTune(currentTune().h, currentTune().s, currentTune().g, currentTune().engine);
                 if (!player.getAbilities().instabuild) held.shrink(1);
             }
             return InteractionResult.SUCCESS;
@@ -432,6 +474,7 @@ public class VehicleEntity extends Entity {
     public void repair() {
         ensurePhysics();
         physics.resetTo(physics.cgX, physics.cgY - physics.B.cgy + 0.1, physics.cgZ, physics.yawRad());
+        physics.applyTune(currentTune().h, currentTune().s, currentTune().g, currentTune().engine);
     }
 
     @Override

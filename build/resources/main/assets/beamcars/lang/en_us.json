@@ -1,8 +1,8 @@
 {
   "item.beamcars.sedan": "Sedan",
-  "item.beamcars.truck": "Box Truck",
   "item.beamcars.gt": "GT Sports Car",
   "entity.beamcars.vehicle": "Vehicle",
   "message.beamcars.too_close": "Too close to another vehicle",
-  "item.beamcars.ae86": "AE86 Trueno"
+  "item.beamcars.ae86": "AE86 Trueno",
+  "item.beamcars.wrench": "Tuning Wrench"
 }

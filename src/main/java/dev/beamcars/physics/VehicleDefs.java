@@ -5,10 +5,32 @@ public final class VehicleDefs {
     private VehicleDefs() {}
 
     public static final VehicleDef SEDAN = refine(sedan());
-    public static final VehicleDef TRUCK = refine(truck());
     public static final VehicleDef GT = refine(gt());
     public static final VehicleDef AE86 = refine(ae86());
-    public static final VehicleDef[] ALL = { SEDAN, TRUCK, GT, AE86 };
+    public static final VehicleDef[] ALL = { SEDAN, GT, AE86 };
+
+    /** 載せ替え可能なエンジン */
+    public static final class Engine {
+        public String id, name;
+        public double[] rpm, torque;
+        public double idle, redline, launch, brake0, brakeK, mass;
+    }
+
+    private static Engine engineOf(VehicleDef d, String id, String name, double mass) {
+        Engine e = new Engine();
+        e.id = id; e.name = name; e.rpm = d.rpmPts; e.torque = d.torquePts; e.idle = d.idle; e.redline = d.redline;
+        e.launch = d.launchRpm; e.brake0 = d.engineBrake0; e.brakeK = d.engineBrakeK; e.mass = mass;
+        return e;
+    }
+
+    public static final Engine[] ENGINES = {
+        engineOf(SEDAN, "i4_20", "2.0L 直4 150ps", 135),
+        engineOf(GT, "v8_50", "5.0L V8 420ps", 215),
+        engineOf(AE86, "4age", "1.6L 4A-GE 130ps", 120),
+    };
+    static { SEDAN.engineId = 0; GT.engineId = 1; AE86.engineId = 2; }
+
+    public static VehicleDef byName(String n) { for (VehicleDef v : ALL) if (v.id.equals(n)) return v; return ALL[0]; }
 
     public static VehicleDef byId(int id) { return ALL[Math.max(0, Math.min(ALL.length - 1, id))]; }
 
@@ -100,50 +122,9 @@ public final class VehicleDefs {
         return d;
     }
 
-    private static VehicleDef truck() {
-        VehicleDef d = new VehicleDef();
-        d.id = "truck"; d.typeId = 1; d.nameKey = "vehicle.beamcars.truck"; d.mass = 3400;
-        stations(d, new double[][] {
-            { 3.05, 0.52, 0.68, 1.10, 1.30, 0.75, 0.98, 0.95, 0.90 },
-            { 2.85, 0.46, 0.63, 1.45, 1.60, 0.88, 1.03, 1.03, 0.97 },
-            { 2.55, 0.46, 0.63, 1.55, 2.45, 0.90, 1.03, 1.03, 0.95 },
-            { 1.90, 0.46, 0.63, 1.55, 2.45, 0.90, 1.03, 1.03, 0.95 },
-            { 0.95, 0.46, 0.63, 1.55, 2.45, 0.90, 1.03, 1.03, 0.95 },
-            { 0.80, 0.85, 1.10, 2.70, 3.05, 0.95, 1.05, 1.05, 1.00 },
-            {-0.90, 0.85, 1.10, 2.70, 3.05, 0.95, 1.05, 1.05, 1.00 },
-            {-1.70, 0.85, 1.10, 2.70, 3.05, 0.95, 1.05, 1.05, 1.00 },
-            {-3.10, 0.85, 1.10, 2.70, 3.05, 0.95, 1.05, 1.05, 1.00 },
-            {-3.25, 0.88, 1.10, 2.60, 2.95, 0.90, 1.00, 1.00, 0.95 },
-        });
-        d.massW = new double[] { 0.6, 1.2, 2.0, 3.0, 1.5, 1.4, 1.8, 2.6, 1.6, 0.4 };
-        d.cabin = new boolean[] { false, false, true, true, true, false, false, false, false, false };
-        d.glassTop = new boolean[] { false, true, false, false, false, false, false, false, false };
-        d.glassSide = new boolean[] { false, false, true, true, false, false, false, false, false };
-        d.secondaryFrom = 5;
-        d.frontAxleStation = 3; d.rearAxleStation = 7; d.strutRing = 1;
-        d.frameRear = 4; d.frameFront = 2; d.frameMid = 3;
-        d.crumpleFrontLast = 1; d.crumpleRearFirst = 8;
-        d.parts = new int[][] { {0,1,0,7,1}, {2,3,1,3,0}, {2,3,4,6,0}, {8,9,0,7,2} }; d.partMassScale = 1.6;
-        d.trackFront = 0.93; d.trackRear = 0.93;
-        d.wheelR = 0.40; d.wheelW = 0.27; d.wheelMass = 55; d.wheelInertia = 3.0;
-        d.mu = 0.95; d.tireK = 5.5e5; d.tireC = 1800; d.rollRes = 0.016; d.suspStrength = 6.0;
-        d.springHzF = 1.05; d.springHzR = 1.15; d.damperZeta = 0.30; d.arbK = 24000; d.travelUp = 0.14; d.travelDown = 0.16;
-        d.rpmPts = new double[] { 700, 1200, 1800, 2600, 3200, 3800 };
-        d.torquePts = new double[] { 300, 520, 600, 560, 460, 300 };
-        d.idle = 700; d.redline = 3800; d.launchRpm = 1300; d.engineBrake0 = 60; d.engineBrakeK = 0.12;
-        d.ratios = new double[] { 6.0, 3.6, 2.2, 1.45, 1.0, 0.78 };
-        d.reverseRatio = 6.0; d.finalDrive = 4.6; d.frontShare = 1.0; d.lsd = 20; d.lsdMax = 600;
-        d.brakeF = 3400; d.brakeR = 2600; d.maxSteer = 0.50; d.steerSpeedRef = 16; d.assist = 1.0; d.stability = 0.5;
-        d.shiftUpFrac = 0.78; d.shiftTime = 0.40;
-        d.cdA = 5.0; d.clA = 0.0; d.structK = 1.25;
-        d.seats = new double[][] { { 1.55, 0.92, 0.45 }, { 1.55, 0.92, -0.45 } };
-        d.paint = 0x2F5FA8; d.paint2 = 0xEFEFEF; d.weldScale = 0.6;
-        return d;
-    }
-
     private static VehicleDef gt() {
         VehicleDef d = new VehicleDef();
-        d.id = "gt"; d.typeId = 2; d.nameKey = "vehicle.beamcars.gt"; d.mass = 1500;
+        d.id = "gt"; d.typeId = 1; d.nameKey = "vehicle.beamcars.gt"; d.mass = 1500;
         stations(d, new double[][] {
             { 2.25, 0.22, 0.34, 0.50, 0.54, 0.60, 0.80, 0.78, 0.60 },
             { 1.90, 0.17, 0.31, 0.58, 0.64, 0.70, 0.93, 0.91, 0.78 },
@@ -184,26 +165,26 @@ public final class VehicleDefs {
     /** AE86 (スプリンター・トレノ 3ドア風): 軽量FR・ハチロク。ドリフトしやすい特性。 */
     private static VehicleDef ae86() {
         VehicleDef d = new VehicleDef();
-        d.id = "ae86"; d.typeId = 3; d.nameKey = "vehicle.beamcars.ae86"; d.mass = 950;
+        d.id = "ae86"; d.typeId = 2; d.nameKey = "vehicle.beamcars.ae86"; d.mass = 950;
         stations(d, new double[][] {
-            { 2.00, 0.27, 0.42, 0.55, 0.62, 0.50, 0.70, 0.68, 0.55 },
-            { 1.70, 0.24, 0.38, 0.66, 0.74, 0.58, 0.78, 0.76, 0.66 },
-            { 1.15, 0.24, 0.38, 0.72, 0.80, 0.62, 0.80, 0.79, 0.68 },
-            { 0.60, 0.24, 0.38, 0.74, 0.84, 0.62, 0.81, 0.80, 0.70 },
-            { 0.00, 0.24, 0.38, 0.86, 1.30, 0.62, 0.81, 0.78, 0.60 },
-            {-0.85, 0.24, 0.38, 0.86, 1.30, 0.62, 0.81, 0.78, 0.58 },
-            {-1.25, 0.25, 0.39, 0.84, 1.12, 0.62, 0.80, 0.78, 0.62 },
-            {-1.95, 0.27, 0.41, 0.82, 0.90, 0.60, 0.78, 0.76, 0.66 },
-            {-2.20, 0.29, 0.44, 0.76, 0.84, 0.52, 0.72, 0.70, 0.58 },
+            { 2.00, 0.27, 0.40, 0.64, 0.70, 0.62, 0.80, 0.80, 0.74 },
+            { 1.75, 0.24, 0.38, 0.68, 0.74, 0.66, 0.81, 0.81, 0.77 },
+            { 1.15, 0.24, 0.38, 0.72, 0.80, 0.66, 0.81, 0.81, 0.78 },
+            { 0.60, 0.24, 0.38, 0.76, 0.86, 0.66, 0.81, 0.81, 0.79 },
+            { 0.00, 0.24, 0.38, 0.88, 1.31, 0.66, 0.81, 0.80, 0.62 },
+            {-0.85, 0.24, 0.38, 0.88, 1.31, 0.66, 0.81, 0.80, 0.62 },
+            {-1.25, 0.25, 0.39, 0.86, 1.16, 0.66, 0.81, 0.80, 0.66 },
+            {-1.95, 0.27, 0.41, 0.84, 0.92, 0.64, 0.80, 0.78, 0.72 },
+            {-2.20, 0.29, 0.44, 0.80, 0.86, 0.60, 0.76, 0.76, 0.68 },
         });
         d.massW = new double[] { 0.8, 1.5, 2.0, 1.1, 1.0, 0.9, 1.0, 0.9, 0.5 };
         d.cabin = new boolean[] { false, false, false, true, true, true, false, false, false };
-        d.glassTop = new boolean[] { false, false, false, true, false, true, false, false };
+        d.glassTop = new boolean[] { false, false, false, true, false, true, true, false };
         d.glassSide = new boolean[] { false, false, false, false, true, true, false, false };
         d.frontAxleStation = 2; d.rearAxleStation = 6;
         d.frameRear = 5; d.frameFront = 3; d.frameMid = 4;
         d.crumpleFrontLast = 2; d.crumpleRearFirst = 6;
-        d.parts = new int[][] { {1,3,3,4,0}, {6,7,3,4,0}, {0,1,0,7,1}, {7,8,0,7,2}, {4,5,1,3,0}, {4,5,4,6,0} }; d.hoodPart = 0; d.engineX = new double[] { 1.0, 1.7 };
+        d.parts = new int[][] { {1,3,3,4,0}, {6,7,3,4,0}, {0,1,0,7,1}, {7,8,0,7,2}, {4,5,1,3,0}, {4,5,4,6,0} }; d.hoodPart = 0; d.engineX = new double[] { 1.0, 1.7 }; d.smooth = 0.22;
         d.trackFront = 0.68; d.trackRear = 0.67;
         d.wheelR = 0.29; d.wheelW = 0.185; d.wheelMass = 24; d.wheelInertia = 0.9;
         d.mu = 1.0; d.tireK = 1.8e5; d.tireC = 450; d.rollRes = 0.013;

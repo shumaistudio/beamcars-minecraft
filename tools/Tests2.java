@@ -19,7 +19,7 @@ public class Tests2 {
 
     public static void main(String[] a) {
         String which = a.length > 0 ? a[0] : "truck";
-        VehicleDef d = VehicleDefs.byId(which.equals("sedan") ? 0 : which.equals("truck") ? 1 : 2);
+        VehicleDef d = VehicleDefs.byName(which);
         Inputs in = new Inputs();
         // ---- 段差テスト ----
         for (double h : new double[] { 0.5, 1.0 }) {

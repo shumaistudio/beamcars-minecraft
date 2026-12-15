@@ -34,7 +34,7 @@ public class VehicleSoundInstance extends AbstractTickableSoundInstance {
         boolean occupied = car.getFirstPassenger() != null;
         boolean asleep = (car.flagsC & StatePayload.F_ASLEEP) != 0;
         if (engine) {
-            var d = car.def();
+            var d = dev.beamcars.physics.VehicleDefs.ENGINES[Math.max(0, Math.min(dev.beamcars.physics.VehicleDefs.ENGINES.length - 1, car.engineC))];
             double t = Math.max(0, Math.min(1, (car.rpm - d.idle) / (d.redline - d.idle)));
             this.pitch = (float) (0.5 + 1.5 * t);
             boolean thr = (car.flagsC & StatePayload.F_THROTTLE) != 0;

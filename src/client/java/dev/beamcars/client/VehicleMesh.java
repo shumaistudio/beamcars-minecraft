@@ -13,7 +13,6 @@ import dev.beamcars.physics.VehicleFrame;
 public final class VehicleMesh {
     private static final VehicleMesh[] CACHE = new VehicleMesh[8];
     private static final int[] CACHE_Q = new int[8];
-    private static final double SMOOTH = 0.65;
     private static final int FULL_BRIGHT = 0xF000F0;
 
     public static VehicleMesh get(int type) {
@@ -47,7 +46,8 @@ public final class VehicleMesh {
         }
     }
 
-    private static double cr(double p0, double p1, double p2, double p3, double t) {
+    private double cr(double p0, double p1, double p2, double p3, double t) {
+        final double SMOOTH = d.smooth;
         double c = 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
         double l = p1 + (p2 - p1) * t;
         return l + (c - l) * SMOOTH;
@@ -119,11 +119,20 @@ public final class VehicleMesh {
                 int pi = partOf[iv * 8 + seg];
                 if (pi >= 0 && ((st.partMask >> pi) & 1) != 0) continue; // 外れたパーツ領域は描かない
                 int c2 = (c + 1) % cols;
+                if (st.orphan != null && pi < 0) {   // 千切れた塊: 本体との境目は穴、塊側は平面パネルとして別物体で描く
+                    int n00 = B.ring[iv][seg], n01 = B.ring[iv][(seg + 1) & 7], n10 = B.ring[iv + 1][seg], n11 = B.ring[iv + 1][(seg + 1) & 7];
+                    int oc = (isOrph(st, n00) ? 1 : 0) + (isOrph(st, n01) ? 1 : 0) + (isOrph(st, n10) ? 1 : 0) + (isOrph(st, n11) ? 1 : 0);
+                    if (oc > 0) {
+                        if (oc == 4 && r % LS == 0 && c % RS == 0) tornQuad(st, body, glass, iv, seg, n00, n01, n11, n10, lt0);
+                        continue;
+                    }
+                }
                 int a = r * cols + c, b = r * cols + c2, e = (r + 1) * cols + c2, f = (r + 1) * cols + c;
-                int stl = style(iv, seg, st);
+                int stl = style(iv, seg, c % RS, st);
                 boolean isGlass = (stl & GLASS) != 0, lamp = (stl & LAMP) != 0;
                 int lt = lamp ? FULL_BRIGHT : lt0;
                 float dm = (float) ((gd[a] + gd[b] + gd[e] + gd[f]) * 0.25);
+                if (dm > 4.0f) continue;   // 千切れて引き伸ばされた面(スパゲッティ)は描かない
                 float dark = lamp ? 1f : 1f - Math.min(0.62f, Math.max(0f, dm - 0.03f) * 1.4f);
                 if (isGlass) { glassCell(st, glass, body, r, c, iv, seg, a, b, e, f, dm, lt); continue; }
                 MeshSink sk = isGlass ? glass : body;
@@ -141,7 +150,7 @@ public final class VehicleMesh {
         }
         // ---- 5. 前後キャップ (バンパーが外れたら描かない) ----
         if (!partLoose(st, 1)) cap(body, 0, B.center[0], fr, st, 0x1C1C20, false);
-        if (!partLoose(st, 2)) cap(body, rows - 1, B.center[S - 1], fr, st, d.paint2 == d.paint ? d.paint : d.paint2, true);
+        if (!partLoose(st, 2)) cap(body, rows - 1, B.center[S - 1], fr, st, d.darkBumpers ? 0x1A1A1D : (d.paint2 == d.paint ? d.paint : d.paint2), true);
 
         looseParts(st, body, glass, lt0);
         wheels(st, body);
@@ -153,7 +162,7 @@ public final class VehicleMesh {
         int iv = Math.min(r / LS, S - 2), seg = ((c % cols) + cols) % cols / RS;
         int pi = partOf[iv * 8 + seg];
         if (pi >= 0 && ((st.partMask >> pi) & 1) != 0) return false;
-        return (style(iv, seg, st) & GLASS) != 0;
+        return (style(iv, seg, ((c % cols) + cols) % cols % RS, st) & GLASS) != 0;
     }
 
     private void bil(int a, int b, int e, int f, double u, double v, float[] out) {
@@ -185,6 +194,26 @@ public final class VehicleMesh {
         if (v1 < 1) sub(body, a, b, e, f, u0, v1, u1, 1, trim, lt);
     }
 
+    private static boolean isOrph(VehicleRenderState st, int node) { return node < st.orphan.length && st.orphan[node]; }
+
+    private void tornQuad(VehicleRenderState st, MeshSink body, MeshSink glass, int iv, int seg, int n00, int n01, int n11, int n10, int lt) {
+        int stl = style(iv, seg, RS / 2, st);
+        boolean isGlass = (stl & GLASS) != 0, lamp = (stl & LAMP) != 0;
+        double ex = st.rx[n01] - st.rx[n00], ey = st.ry[n01] - st.ry[n00], ez = st.rz[n01] - st.rz[n00];
+        double fx2 = st.rx[n10] - st.rx[n00], fy2 = st.ry[n10] - st.ry[n00], fz2 = st.rz[n10] - st.rz[n00];
+        double nx = ey * fz2 - ez * fy2, ny = ez * fx2 - ex * fz2, nz = ex * fy2 - ey * fx2;
+        double l = Math.sqrt(nx * nx + ny * ny + nz * nz); if (l < 1e-9) return;
+        nx /= l; ny /= l; nz /= l;
+        int cn = B.center[iv];
+        double mx = (st.rx[n00] + st.rx[n11]) * 0.5 - st.rx[cn], my = (st.ry[n00] + st.ry[n11]) * 0.5 - st.ry[cn], mz = (st.rz[n00] + st.rz[n11]) * 0.5 - st.rz[cn];
+        if (nx * mx + ny * my + nz * mz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        int rgb = stl & 0xFFFFFF;
+        int argb = isGlass ? glassColor(0.5f) : (0xFF000000 | scale(rgb, lamp ? 1f : 0.78f));
+        MeshSink sk = isGlass ? glass : body;
+        int[] ns = { n00, n01, n11, n10 };
+        for (int k = 0; k < 4; k++) sk.vertex((float) st.rx[ns[k]], (float) st.ry[ns[k]], (float) st.rz[ns[k]], (float) nx, (float) ny, (float) nz, argb, lamp ? FULL_BRIGHT : lt);
+    }
+
     private boolean partLoose(VehicleRenderState st, int capBit) {
         for (int i = 0; i < B.parts.length; i++) if (B.parts[i].caps == capBit && ((st.partMask >> i) & 1) != 0) return true;
         return false;
@@ -193,17 +222,17 @@ public final class VehicleMesh {
     private static final int GLASS = 1 << 24, LAMP = 1 << 25;
 
     /** 区間iv・リング区間segの塗り分け。下位24bit=RGB, GLASS=ガラス, LAMP=発光 */
-    private int style(int iv, int seg, VehicleRenderState st) {
+    private int style(int iv, int seg, int sub, VehicleRenderState st) {
         int paint = iv >= d.secondaryFrom ? d.paint2 : d.paint;
         int rgb = paint; int flags = 0;
         if (seg == 7) rgb = 0x202022;
         else if (seg == 3) { if (d.glassTop[iv]) flags |= GLASS; }
         else if (seg == 2 || seg == 4) { if (d.glassSide[iv]) flags |= GLASS; }
         else if (seg == 0 || seg == 6) rgb = 0x2A2A2E;
-        else if ((seg == 1 || seg == 5) && d.paintLower >= 0) rgb = d.paintLower;
-        if (d.darkBumpers && (iv < d.lodFactor || iv >= S - 1 - d.lodFactor) && seg != 7) { rgb = 0x151518; flags &= ~GLASS; }
+        else if ((seg == 1 || seg == 5) && d.paintLower >= 0 && (sub + 0.5) / RS < 0.42) rgb = d.paintLower;   // 二色塗り: ドア下側を黒
+        if (d.darkBumpers && (iv < d.lodFactor || iv >= S - 1 - d.lodFactor) && (seg == 0 || seg == 1 || seg == 5 || seg == 6)) rgb = 0x151518;
         if (iv < d.lodFactor && d.retroLamps && (seg == 1 || seg == 5)) { rgb = 0xFF9A2A; flags = LAMP; }
-        else if (iv < d.lodFactor && (seg == 1 || seg == 2 || seg == 4 || seg == 5)) { rgb = 0xFFF3CC; flags = LAMP; }
+        else if (iv < d.lodFactor && !d.retroLamps && (seg == 1 || seg == 2 || seg == 4 || seg == 5)) { rgb = 0xFFF3CC; flags = LAMP; }
         else if (iv >= S - 1 - d.lodFactor && (seg == 1 || seg == 2 || seg == 4 || seg == 5)) {
             rgb = st.braking ? 0xFF2020 : 0x9A1010; flags = st.braking ? LAMP : 0;
             if (st.reverse && (seg == 2 || seg == 4)) { rgb = 0xFFFFFF; flags = LAMP; }
@@ -222,7 +251,7 @@ public final class VehicleMesh {
             for (int r = 0; r < pt.rows - 1; r++) {
                 for (int c = 0; c < pt.cols - 1; c++) {
                     int n00 = pt.node[r * pt.cols + c], n01 = pt.node[r * pt.cols + c + 1], n11 = pt.node[(r + 1) * pt.cols + c + 1], n10 = pt.node[(r + 1) * pt.cols + c];
-                    int stl = style(pt.s0 + r, pt.j0 + c, st);
+                    int stl = style(pt.s0 + r, pt.j0 + c, RS / 2, st);
                     boolean lamp = (stl & LAMP) != 0, isGlass = (stl & GLASS) != 0;
                     double ex = st.rx[n01] - st.rx[n00], ey = st.ry[n01] - st.ry[n00], ez = st.rz[n01] - st.rz[n00];
                     double fx2 = st.rx[n10] - st.rx[n00], fy2 = st.ry[n10] - st.ry[n00], fz2 = st.rz[n10] - st.rz[n00];
@@ -375,6 +404,18 @@ public final class VehicleMesh {
             double sx = seat[0], sy = seat[1], sz = seat[2];
             box(s, fr, sx - 0.25, sy - 0.14, sz - 0.24, sx + 0.25, sy, sz + 0.24, 0x2B2B30, l);
             box(s, fr, sx - 0.32, sy, sz - 0.24, sx - 0.22, sy + 0.62, sz + 0.24, 0x2B2B30, l);
+        }
+        if (d.retroLamps && st.damage < 0.30f && ((st.partMask & 0b101) == 0)) {   // リトラクタブル(上がった状態)ヘッドライト
+            double lx0 = d.x[0] - 0.40, lx1 = d.x[0] - 0.20;
+            for (int sd = -1; sd <= 1; sd += 2) {
+                double zc = sd * 0.50;
+                box(s, fr, lx0, d.roofY[1] - 0.02, zc - 0.20, lx1, d.roofY[1] + 0.20, zc + 0.20, 0x1A1A1D, l);
+                double[] a0 = new double[3], b0 = new double[3], c0 = new double[3], e0 = new double[3];
+                fr.toWorld(d, lx1 + 0.004, d.roofY[1] + 0.02, zc - 0.17, a0); fr.toWorld(d, lx1 + 0.004, d.roofY[1] + 0.02, zc + 0.17, b0);
+                fr.toWorld(d, lx1 + 0.004, d.roofY[1] + 0.17, zc + 0.17, c0); fr.toWorld(d, lx1 + 0.004, d.roofY[1] + 0.17, zc - 0.17, e0);
+                s.quad((float) a0[0], (float) a0[1], (float) a0[2], (float) b0[0], (float) b0[1], (float) b0[2], (float) c0[0], (float) c0[1], (float) c0[2],
+                    (float) e0[0], (float) e0[1], (float) e0[2], (float) fr.fx, (float) fr.fy, (float) fr.fz, 0xFFFFF6DC, FULL_BRIGHT);
+            }
         }
         if (d.hoodPart >= 0 && ((st.partMask >> d.hoodPart) & 1) != 0) {
             double ex0 = d.engineX[0], ex1 = d.engineX[1];

@@ -39,7 +39,22 @@ public final class VehiclePhysics {
     private double steerStart, steerNow, refY;
     private double stabCut;
     public double peakArm;                     // デバッグ: アームにかかった最大力
-    public int partMask;                       // 外れかけ/外れたパーツのビット
+    public VehicleDefs.Engine eng;
+    private double engineMass;
+    private final double[] muScale = { 1, 1, 1, 1 };
+    public final double[] tuneH = new double[4], tuneS = { 100, 100, 100, 100 }, tuneG = { 100, 100, 100, 100 };
+    public int engineId;
+    private final int[] island, uf, idOfRoot, islandMin, islandAge, islandQuiet;
+    private final BoxSet[] iBoxes = new BoxSet[16];
+    private int islandCount;
+    public boolean isOrphan(int i) { return island[i] >= 0 || dead[i]; }
+    public int partMask;                       // 外れかけ(溶接が1本でも切れた)パーツ
+    public int debrisMask;                     // 完全に脱落して独立に動くパーツ
+    private final boolean[] dead;              // 凍結/破棄されたノード
+    private final int[] partOfNode, debrisAge, debrisQuiet;
+    private final BoxSet[] dBoxes;
+    private BoxSet curBoxes;
+    public boolean nodeIsMain(int i) { return !dead[i] && island[i] < 0; }                       // 外れかけ/外れたパーツのビット
     public final boolean[] wheelDet = new boolean[4];
     private final double[] stopK;
     private final double[] bstress;   // 破断判定用にローパスした荷重 (数値スパイクで折れないように)
@@ -81,11 +96,15 @@ public final class VehiclePhysics {
         px = new double[n]; py = new double[n]; pz = new double[n];
         vx = new double[n]; vy = new double[n]; vz = new double[n];
         fx = new double[n]; fy = new double[n]; fz = new double[n];
-        mass = B.mass; radius = B.radius; dragK = B.dragK; vol = B.vol; kind = B.kind;
+        mass = B.mass.clone(); radius = B.radius; dragK = B.dragK; vol = B.vol; kind = B.kind;
         invMass = new double[n];
         for (int i = 0; i < n; i++) invMass[i] = 1.0 / mass[i];
-        ba = B.a; bb = B.b; bk = B.k; bc = B.c; rest = B.rest.clone(); rest0 = B.rest0; byield = B.yield; bbrk = B.brk;
-        stopLo = B.stopLo; stopHi = B.stopHi; stopK = B.stopK; bstress = new double[B.m]; btype = B.type; surf = B.surf;
+        ba = B.a; bb = B.b; bk = B.k.clone(); bc = B.c.clone(); rest = B.rest.clone(); rest0 = B.rest0; byield = B.yield; bbrk = B.brk;
+        stopLo = B.stopLo.clone(); stopHi = B.stopHi.clone(); stopK = B.stopK; bstress = new double[B.m];
+        island = new int[B.n]; uf = new int[B.n]; idOfRoot = new int[B.n]; islandMin = new int[16]; islandAge = new int[B.n]; islandQuiet = new int[B.n];
+        java.util.Arrays.fill(island, -1);
+        engineId = def.engineId; eng = VehicleDefs.ENGINES[engineId]; engineMass = eng.mass;
+        dead = new boolean[B.n]; partOfNode = B.partOfNode; debrisAge = new int[B.parts.length]; debrisQuiet = new int[B.parts.length]; dBoxes = new BoxSet[B.parts.length]; curBoxes = boxes; btype = B.type; surf = B.surf;
         broken = new boolean[m];
         projPen = new double[n]; projNx = new double[n]; projNy = new double[n]; projNz = new double[n];
         resetTo(ox, oy, oz, yawRad);
@@ -104,11 +123,12 @@ public final class VehiclePhysics {
             vx[i] = vy[i] = vz[i] = 0;
         }
         System.arraycopy(B.rest, 0, rest, 0, m); java.util.Arrays.fill(bstress, 0);
+        java.util.Arrays.fill(dead, false); java.util.Arrays.fill(island, -1); islandCount = 0; java.util.Arrays.fill(islandAge, 0); java.util.Arrays.fill(islandQuiet, 0); java.util.Arrays.fill(debrisAge, 0); java.util.Arrays.fill(debrisQuiet, 0); debrisMask = 0;
         java.util.Arrays.fill(broken, false);
         java.util.Arrays.fill(wOmega, 0); java.util.Arrays.fill(wSpin, 0);
         steer = 0; steerNow = 0; steerStart = 0; partMask = 0; java.util.Arrays.fill(wheelDet, false);
         java.util.Arrays.fill(tdTgt, 0); java.util.Arrays.fill(brTgt, 0); java.util.Arrays.fill(tdStart, 0); java.util.Arrays.fill(brStart, 0);
-        rpm = def.idle; gear = 1; throttleEff = 0; brakeEff = 0; shiftTimer = 0;
+        rpm = eng.idle; gear = 1; throttleEff = 0; brakeEff = 0; shiftTimer = 0;
         asleep = false; restTicks = 0; invalid = false;
         computeFrame(); computeCg();
         lastCgvx = lastCgvy = lastCgvz = 0;
@@ -145,6 +165,9 @@ public final class VehiclePhysics {
         // ワールド取得範囲
         double minX = 1e18, minY = 1e18, minZ = 1e18, maxX = -1e18, maxY = -1e18, maxZ = -1e18;
         for (int i = 0; i < n; i++) {
+            if (!nodeIsMain(i)) continue;
+            double ddx = px[i] - cgX, ddy = py[i] - cgY, ddz = pz[i] - cgZ;
+            if (ddx * ddx + ddy * ddy + ddz * ddz > 144.0) continue;   // 千切れて飛んだ孤立ノードは範囲に含めない
             if (px[i] < minX) minX = px[i]; if (px[i] > maxX) maxX = px[i];
             if (py[i] < minY) minY = py[i]; if (py[i] > maxY) maxY = py[i];
             if (pz[i] < minZ) minZ = pz[i]; if (pz[i] > maxZ) maxZ = pz[i];
@@ -153,6 +176,21 @@ public final class VehiclePhysics {
         double mg = 0.9 + sp * TICK * 1.3 + def.wheelR;
         if (!world.gather(boxes, minX - mg, minY - mg, minZ - mg, maxX + mg, maxY + mg, maxZ + mg)) {
             return false; // 未ロード領域: 凍結
+        }
+        // 千切れた塊/脱落パーツ(島)は「別の物体」として、それぞれ自前の範囲で衝突ボックスを取得する
+        for (int id = 0; id < islandCount; id++) {
+            double ax0 = 1e18, ay0 = 1e18, az0 = 1e18, ax1 = -1e18, ay1 = -1e18, az1 = -1e18;
+            boolean any = false;
+            for (int i = 0; i < n; i++) {
+                if (island[i] != id || dead[i]) continue;
+                any = true;
+                ax0 = Math.min(ax0, px[i]); ax1 = Math.max(ax1, px[i]); ay0 = Math.min(ay0, py[i]); ay1 = Math.max(ay1, py[i]);
+                az0 = Math.min(az0, pz[i]); az1 = Math.max(az1, pz[i]);
+            }
+            if (!any) continue;
+            if (iBoxes[id] == null) iBoxes[id] = new BoxSet();
+            double dm = 1.2 + def.wheelR;
+            if (!world.gather(iBoxes[id], ax0 - dm, ay0 - dm, az0 - dm, ax1 + dm, ay1 + dm, az1 + dm)) freezeIsland(id);
         }
 
         double lowest = 1e18;
@@ -193,9 +231,9 @@ public final class VehiclePhysics {
 
         // スリープ判定
         double maxV = 0;
-        for (int i = 0; i < n; i++) { if (radius[i] == 0.05) continue; double v2 = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]; if (v2 > maxV) maxV = v2; }
+        for (int i = 0; i < n; i++) { if (radius[i] == 0.05 || dead[i]) continue; double v2 = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]; if (v2 > maxV) maxV = v2; }
         double wmax = 0; for (int w = 0; w < 4; w++) wmax = Math.max(wmax, Math.abs(wOmega[w]));
-        if (!activeInput && maxV < 0.0016 && wmax < 0.6) {
+        if (!activeInput && maxV < 0.0049 && wmax < 0.6 && !islandActive()) {
             if (++restTicks >= 30) {
                 asleep = true;
                 for (int i = 0; i < n; i++) { vx[i] = vy[i] = vz[i] = 0; }
@@ -269,11 +307,11 @@ public final class VehiclePhysics {
         double rpmWheel = Math.abs(wAvg) * G * 60 / (2 * Math.PI);
 
         if (gear > 0 && shiftTimer <= 0 && in.driver) {
-            double up = def.redline * (0.52 + (def.shiftUpFrac - 0.52) * throttleEff);
-            double down = def.idle + (def.redline - def.idle) * (throttleEff > 0.85 ? 0.30 : 0.17);
+            double up = eng.redline * (0.52 + (def.shiftUpFrac - 0.52) * throttleEff);
+            double down = eng.idle + (eng.redline - eng.idle) * (throttleEff > 0.85 ? 0.30 : 0.17);
             if (gear < def.ratios.length && rpmWheel > up && sinceShift > 0.7) {
                 double after = rpmWheel * def.ratios[gear] / def.ratios[gear - 1];
-                if (after > def.idle + 0.12 * (def.redline - def.idle) || throttleEff > 0.6) { gear++; shiftTimer = def.shiftTime; sinceShift = 0; }
+                if (after > eng.idle + 0.12 * (eng.redline - eng.idle) || throttleEff > 0.6) { gear++; shiftTimer = def.shiftTime; sinceShift = 0; }
             } else if (gear > 1 && rpmWheel < down && sinceShift > 0.5) {
                 gear--; shiftTimer = def.shiftTime * 0.7; sinceShift = 0;
             }
@@ -281,23 +319,23 @@ public final class VehiclePhysics {
             rpmWheel = Math.abs(wAvg) * G * 60 / (2 * Math.PI);
         }
 
-        double rpmEng = Math.max(def.idle, rpmWheel);
-        if (gear != 0 && rpmWheel < def.launchRpm) rpmEng = Math.max(rpmEng, def.idle + (def.launchRpm - def.idle) * (0.35 + 0.65 * throttleEff) * (throttleEff > 0.02 ? 1 : 0.0));
+        double rpmEng = Math.max(eng.idle, rpmWheel);
+        if (gear != 0 && rpmWheel < eng.launch) rpmEng = Math.max(rpmEng, eng.idle + (eng.launch - eng.idle) * (0.35 + 0.65 * throttleEff) * (throttleEff > 0.02 ? 1 : 0.0));
         double a = 1 - Math.exp(-dt / 0.06);
         rpm += (rpmEng - rpm) * a;
 
-        double engage = clamp((rpmWheel - def.idle) / (def.launchRpm - def.idle), 0, 1);
+        double engage = clamp((rpmWheel - eng.idle) / (eng.launch - eng.idle), 0, 1);
         double torqueWheelsTotal = 0;
         if (gear != 0 && in.driver) {
-            double eng = interp(def.rpmPts, def.torquePts, rpmEng) * throttleEff;
-            double lim = clamp((def.redline - rpmEng) / (0.03 * def.redline), 0, 1);
-            eng *= lim;
+            double engT = interp(eng.rpm, eng.torque, rpmEng) * throttleEff;
+            double lim = clamp((eng.redline - rpmEng) / (0.03 * eng.redline), 0, 1);
+            engT *= lim;
             double wE = rpmEng * 2 * Math.PI / 60;
-            double eb = (def.engineBrake0 + def.engineBrakeK * wE) * (1 - throttleEff) * engage;
+            double eb = (eng.brake0 + eng.brakeK * wE) * (1 - throttleEff) * engage;
             double cut = shiftTimer > 0 ? 0.0 : 1.0;
             double sgn = gear < 0 ? -1 : 1;
             double wheelDir = Math.signum(wAvg);
-            double driveT = sgn * eng * G * def.driveEff * cut;
+            double driveT = sgn * engT * G * def.driveEff * cut;
             double ebT = -wheelDir * eb * G * (shiftTimer > 0 ? 0.3 : 1.0);
             torqueWheelsTotal = driveT + ebT;
         }
@@ -318,6 +356,7 @@ public final class VehiclePhysics {
     //  サブステップ
     // =====================================================================================
     public void substepForces(double dt) {
+        curBoxes = boxes;
         for (int i = 0; i < n; i++) { fx[i] = 0; fy[i] = -G * mass[i]; fz[i] = 0; projPen[i] = 0; }
         computeFrame();
         applyBeams();
@@ -416,6 +455,7 @@ public final class VehiclePhysics {
     private void computeCg() {
         double sx = 0, sy = 0, sz = 0, svx = 0, svy = 0, svz = 0, mt = 0;
         for (int i = 0; i < n; i++) {
+            if (!nodeIsMain(i)) continue;
             double mi = mass[i]; mt += mi;
             sx += px[i] * mi; sy += py[i] * mi; sz += pz[i] * mi;
             svx += vx[i] * mi; svy += vy[i] * mi; svz += vz[i] * mi;
@@ -427,6 +467,7 @@ public final class VehiclePhysics {
         for (int b = 0; b < m; b++) {
             if (broken[b]) continue;
             int i = ba[b], j = bb[b];
+            if (dead[i] || dead[j]) continue;
             double dx = px[j] - px[i], dy = py[j] - py[i], dz = pz[j] - pz[i];
             double L = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (L < 1e-7) continue;
@@ -491,7 +532,7 @@ public final class VehiclePhysics {
     // ---- 接触検索: 球(x,y,z,r) vs BoxSet。優勢軸ごとに最深接触を保持 ----
     private int findContacts(double x, double y, double z, double r) {
         java.util.Arrays.fill(gPen, 0); java.util.Arrays.fill(gRamp, false);
-        final BoxSet bx = boxes;
+        final BoxSet bx = curBoxes;
         int found = 0;
         for (int b = 0; b < bx.count; b++) {
             double x1 = bx.x1[b], x2 = bx.x2[b];
@@ -538,6 +579,7 @@ public final class VehiclePhysics {
         final double mEffBase = def.wheelMass + 12;
         for (int w = 0; w < 4; w++) {
             int h = B.hub[w];
+            curBoxes = (island[h] >= 0 && iBoxes[island[h]] != null) ? iBoxes[island[h]] : boxes;
             double x = px[h], y = py[h], z = pz[h];
             double hvx = vx[h], hvy = vy[h], hvz = vz[h];
             int nc = findContacts(x, y, z, R);
@@ -601,7 +643,7 @@ public final class VehiclePhysics {
 
             // トラクション上限: 駆動トルクをタイヤの摩擦限界(×係数)に制限。assist=1で空転ほぼ無し、0で無制限
             if (def.assist > 0) {
-                double capT = (1.08 + (1 - def.assist) * 2.6) * def.mu * gGrip[ground] * FnG * R;
+                double capT = (1.08 + (1 - def.assist) * 2.6) * def.mu * muScale[w] * gGrip[ground] * FnG * R;
                 if (Math.abs(Tdrive) > capT) Tdrive = Math.signum(Tdrive) * capT;
             }
             // ABS / TCS
@@ -617,7 +659,7 @@ public final class VehiclePhysics {
             if (s < 1e-6) { f = 0; fp = Math.PI / 2; }
             else if (s < 1) { f = Math.sin(Math.PI / 2 * s); fp = Math.PI / 2 * Math.cos(Math.PI / 2 * s); }
             else { double e = Math.exp(-1.6 * (s - 1)); f = SLIDE + (1 - SLIDE) * e; fp = -(1 - SLIDE) * 1.6 * e; }
-            double mu = def.mu * gGrip[ground];
+            double mu = def.mu * gGrip[ground] * muScale[w];
             double Ft = mu * FnG * f;
             double cxn = s > 1e-6 ? sx / s : 1, cyn = s > 1e-6 ? sy / s : 0;
             double Fx0 = Ft * cxn;
@@ -648,9 +690,11 @@ public final class VehiclePhysics {
     private void applyBodyContacts() {
         final int n = this.n;
         for (int i = 0; i < n; i++) {
-            if (kind[i] != VehicleBuilder.KIND_HULL) continue;
+            if (kind[i] != VehicleBuilder.KIND_HULL || dead[i]) continue;
+            curBoxes = (island[i] >= 0 && iBoxes[island[i]] != null) ? iBoxes[island[i]] : boxes;
             contact(i, -1, px[i], py[i], pz[i], vx[i], vy[i], vz[i], radius[i], true);
         }
+        curBoxes = boxes;
         for (int b = 0; b < m; b++) {
             if (!surf[b] || broken[b]) continue;
             int i = ba[b], j = bb[b];
@@ -690,6 +734,7 @@ public final class VehiclePhysics {
         final BoxSet bx = boxes;
         int wn = 0;
         for (int i = 0; i < n; i++) {
+            if (dead[i]) continue;
             if (dragK[i] > 0) {
                 double sp = Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
                 double k = dragK[i] * sp;
@@ -716,6 +761,7 @@ public final class VehiclePhysics {
 
     private void integrate(double dt) {
         for (int i = 0; i < n; i++) {
+            if (dead[i]) { vx[i] = vy[i] = vz[i] = 0; continue; }
             double im = invMass[i];
             vx[i] += fx[i] * im * dt; vy[i] += fy[i] * im * dt; vz[i] += fz[i] * im * dt;
             double v2 = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i];
@@ -731,13 +777,107 @@ public final class VehiclePhysics {
         }
     }
 
+    private void freezeIsland(int id) {
+        for (int i = 0; i < n; i++) if (island[i] == id) { dead[i] = true; vx[i] = vy[i] = vz[i] = 0; }
+    }
+
+    private boolean islandActive() {
+        for (int i = 0; i < n; i++) if (island[i] >= 0 && !dead[i]) return true;
+        return false;
+    }
+
+    private int find(int x) { while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; } return x; }
+
+    /** 連結成分(つながっている塊)を求め、本体以外を「島」=別の物体として扱う */
+    private void computeIslands() {
+        for (int i = 0; i < n; i++) { uf[i] = i; idOfRoot[i] = -1; }
+        for (int b = 0; b < m; b++) {
+            if (broken[b]) continue;
+            int a = ba[b], c = bb[b];
+            if (dead[a] || dead[c]) continue;
+            int ra = find(a), rc = find(c);
+            if (ra != rc) uf[ra] = rc;
+        }
+        int root = find(B.center[def.frameFront]);
+        islandCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (dead[i]) { island[i] = -1; continue; }
+            int r = find(i);
+            if (r == root) { island[i] = -1; continue; }
+            int id = idOfRoot[r];
+            if (id < 0) {
+                if (islandCount < 16) { id = islandCount++; islandMin[id] = i; } else id = 15;
+                idOfRoot[r] = id;
+            }
+            island[i] = id;
+        }
+    }
+
     private void updatePartState() {
-        int mask = 0;
+        int mask = 0, dm = 0;
         for (int pi = 0; pi < B.parts.length; pi++) {
-            for (int wb : B.parts[pi].weld) if (broken[wb]) { mask |= 1 << pi; break; }
+            int nb = 0;
+            for (int wb : B.parts[pi].weld) if (broken[wb]) nb++;
+            int tot = B.parts[pi].weld.length;
+            if (nb > 0 && nb < tot && nb * 10 >= tot * 6) {      // 6割以上外れたら残りも引きちぎれて脱落
+                for (int wb : B.parts[pi].weld) broken[wb] = true;
+                nb = tot;
+            }
+            if (nb > 0) mask |= 1 << pi;
+            if (nb == tot) dm |= 1 << pi;
         }
         partMask = mask;
+        debrisMask = dm;
+        computeIslands();
+        // 島の寿命管理: 静止/一定時間で凍結 (計算コストを止める)
+        for (int id = 0; id < islandCount; id++) {
+            double mv = 0; boolean any = false;
+            for (int i = 0; i < n; i++) {
+                if (island[i] != id) continue;
+                any = true; mv = Math.max(mv, vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
+            }
+            if (!any) continue;
+            int key = islandMin[id];
+            islandAge[key]++;
+            islandQuiet[key] = mv < 0.02 ? islandQuiet[key] + 1 : 0;
+            if (islandAge[key] > 1200 || islandQuiet[key] > 60) freezeIsland(id);
+        }
         for (int w = 0; w < 4; w++) wheelDet[w] = broken[B.arm[w][0]] && broken[B.arm[w][1]];
+    }
+
+    // =====================================================================================
+    //  レンチ: チューニング / エンジン載せ替え
+    // =====================================================================================
+    /** 車高(cm)・ばね(%)・グリップ(%)を各輪に適用。静荷重は保ったまま、車高はストラットの自由長で調整する。 */
+    public void applyTune(float[] h, float[] s, float[] g, int engId) {
+        for (int w = 0; w < 4; w++) {
+            tuneH[w] = h[w]; tuneS[w] = s[w]; tuneG[w] = g[w];
+            int b = B.strut[w];
+            double kNew = B.k[b] * s[w] / 100.0;
+            bk[b] = kNew; bc[b] = B.c[b] * Math.sqrt(s[w] / 100.0);
+            double sag = (B.rest[b] - B.rest0[b]) * B.k[b] / kNew;
+            double hm = h[w] / 100.0;
+            rest[b] = B.rest0[b] + sag + hm;
+            stopLo[b] = B.stopLo[b] + hm; stopHi[b] = B.stopHi[b] + hm;
+            muScale[w] = g[w] / 100.0;
+        }
+        setEngine(engId);
+        wake();
+    }
+
+    public void setEngine(int id) {
+        id = Math.max(0, Math.min(VehicleDefs.ENGINES.length - 1, id));
+        if (id == engineId && eng == VehicleDefs.ENGINES[id]) return;
+        VehicleDefs.Engine ne = VehicleDefs.ENGINES[id];
+        double dm = ne.mass - engineMass;
+        int cnt = 0;
+        for (int st = 0; st <= def.frontAxleStation; st++) cnt++;
+        for (int st = 0; st <= def.frontAxleStation; st++) {
+            int nd = B.center[st];
+            mass[nd] = Math.max(4.0, mass[nd] + dm / cnt);
+            invMass[nd] = 1.0 / mass[nd];
+        }
+        engineMass = ne.mass; eng = ne; engineId = id;
     }
 
     // =====================================================================================

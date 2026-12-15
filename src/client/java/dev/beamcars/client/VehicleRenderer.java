@@ -44,6 +44,7 @@ public class VehicleRenderer extends EntityRenderer<VehicleEntity, VehicleRender
         s.reverse = (e.flagsC & StatePayload.F_REVERSE) != 0;
         s.damage = e.damagePct / 100f;
         s.partMask = e.partsC;
+        s.orphan = e.orphanC;
         s.frame.compute(e.def(), B, s.rx, s.ry, s.rz);
         s.valid = true;
     }
@@ -58,8 +59,9 @@ public class VehicleRenderer extends EntityRenderer<VehicleEntity, VehicleRender
         // 不透明パスと半透明(ガラス)パスを分けて頂点を溜める
         final VertexList body = new VertexList(), glass = new VertexList();
         mesh.emit(s, body, glass);
-        queue.submitCustomGeometry(pose, RenderTypes.entityCutoutNoCull(TEXTURE), (p, vc) -> body.flush(p, vc));
-        if (glass.count > 0) queue.submitCustomGeometry(pose, RenderTypes.entityTranslucent(TEXTURE), (p, vc) -> glass.flush(p, vc));
+        // 描画順を明示: 不透明(order 0) → 半透明ガラス(order 1)。順序が不定だとガラスが先に深度を書いて車体が窓越しに消える
+        queue.order(0).submitCustomGeometry(pose, RenderTypes.entityCutoutNoCull(TEXTURE), (p, vc) -> body.flush(p, vc));
+        if (glass.count > 0) queue.order(1).submitCustomGeometry(pose, RenderTypes.entityTranslucent(TEXTURE), (p, vc) -> glass.flush(p, vc));
     }
 
     /** 頂点の一時バッファ。コマンド実行時にVertexConsumerへ流す。 */

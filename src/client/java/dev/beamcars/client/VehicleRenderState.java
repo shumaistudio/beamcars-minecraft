@@ -14,4 +14,5 @@ public class VehicleRenderState extends EntityRenderState {
     public final VehicleFrame frame = new VehicleFrame();
     public int light;
     public int partMask;
+    public boolean[] orphan;   // 千切れた塊のノード
 }

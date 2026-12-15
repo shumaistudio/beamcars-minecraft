@@ -26,6 +26,15 @@ public class BeamCarsMod implements ModInitializer {
 
         PayloadTypeRegistry.playS2C().register(StatePayload.TYPE, StatePayload.CODEC);
         PayloadTypeRegistry.playC2S().register(InputPayload.TYPE, InputPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(dev.beamcars.net.OpenTunePayload.TYPE, dev.beamcars.net.OpenTunePayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(dev.beamcars.net.TunePayload.TYPE, dev.beamcars.net.TunePayload.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(dev.beamcars.net.TunePayload.TYPE, (payload, context) -> {
+            var player = context.player();
+            boolean wrench = player.getMainHandItem().is(ModItems.WRENCH) || player.getOffhandItem().is(ModItems.WRENCH);
+            if (wrench && player.level().getEntity(payload.entityId()) instanceof VehicleEntity v && v.distanceToSqr(player) < 144.0) {
+                v.applyTune(payload.data());
+            }
+        });
 
         ServerPlayNetworking.registerGlobalReceiver(InputPayload.TYPE, (payload, context) -> {
             var player = context.player();
@@ -36,9 +45,9 @@ public class BeamCarsMod implements ModInitializer {
 
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(entries -> {
             entries.accept(ModItems.SEDAN);
-            entries.accept(ModItems.TRUCK);
             entries.accept(ModItems.GT);
             entries.accept(ModItems.AE86);
+            entries.accept(ModItems.WRENCH);
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> BeamCarsCommand.register(dispatcher));
